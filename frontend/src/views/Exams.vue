@@ -119,7 +119,7 @@ const getExamTypeLabel = (type) => {
     const labels = {
         admission: "Admissão",
         mock: "Simulado",
-        practice: "Prática"
+        practice: "Treino"
     };
 
     return labels[type] || type || "-";
@@ -1090,7 +1090,7 @@ onMounted(() => {
                                 </option>
 
                                 <option value="practice">
-                                    Prática
+                                    Treino
                                 </option>
                             </select>
 

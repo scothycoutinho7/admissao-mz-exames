@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { discipline, examPanels, panelFromQuery } from "../../utils/examPanels.js";
 import api from "../../services/api.js";
 import ClientHeader from "../../components/client/ClientHeader.vue";
 import ClientSidebar from "../../components/client/ClientSidebar.vue";
@@ -129,7 +130,7 @@ const startExam = async (exam) => {
     }
 
     const confirmed = window.confirm(
-        `Deseja iniciar o exame "${exam.title}"?`
+        `Deseja iniciar ${view.value === "practice" ? "o treino" : "o exame"} "${exam.title}"?`
     );
 
     if (!confirmed) {
@@ -288,7 +289,7 @@ const examTypeLabel = (type) => {
     const labels = {
         admission: "Exame de Admissão",
         mock: "Simulado",
-        practice: "Prática"
+        practice: "Treino"
     };
 
     return labels[type] || type || "Exame";
@@ -331,6 +332,11 @@ const filterSubjectName = computed(() => {
         return "";
     }
 
+    const subject = filterCourse.value?.subjects
+        ?.map(item => item.Subject || item.subject || item)
+        .find(item => Number(item.id) === filterSubjectId.value);
+    if (subject?.name) return subject.name;
+
     const found = exams.value.find(
         (exam) =>
             Number(exam.subject_id) === filterSubjectId.value
@@ -343,121 +349,77 @@ const filterCourseName = computed(
     () => filterCourse.value?.name || ""
 );
 
-const hasExamFilter = computed(
-    () => Boolean(filterSubjectId.value)
-);
+const hasExamFilter = computed(() => Boolean(filterSubjectId.value || filterCourseId.value));
+const courseError = ref("");
+const loadingCourse = ref(false);
+let courseRequest = 0;
 
 const loadFilterCourse = async () => {
-    if (!filterCourseId.value) {
-        filterCourse.value = null;
-        return;
-    }
-
+    const request = ++courseRequest;
+    const id = filterCourseId.value;
+    filterCourse.value = null;
+    courseError.value = "";
+    loadingCourse.value = !!id;
+    if (!id) return;
     try {
-        const response = await api.get(
-            `/courses/${filterCourseId.value}`
-        );
-
-        filterCourse.value =
-            response.data?.course ||
-            response.data?.data ||
-            response.data ||
-            null;
-    } catch (error) {
-        console.error(
-            "Erro ao carregar o curso do filtro:",
-            error
-        );
-
-        filterCourse.value = null;
+        const response = await api.get('/courses/' + id);
+        const course = response.data?.course || response.data?.data || response.data;
+        if (request !== courseRequest) return;
+        if (Number(course?.id) !== id || !(course.university_id || course.university?.id) || !Array.isArray(course.subjects)) {
+            throw new Error("Curso incompleto");
+        }
+        if (filterSubjectId.value && !course.subjects.some(item =>
+            Number((item.Subject || item.subject || item).id) === filterSubjectId.value
+        )) {
+            courseError.value = "A disciplina seleccionada não pertence a este curso.";
+            return;
+        }
+        filterCourse.value = course;
+    } catch {
+        if (request === courseRequest) {
+            courseError.value = "Não foi possível confirmar as disciplinas deste curso.";
+        }
+    } finally {
+        if (request === courseRequest) loadingCourse.value = false;
     }
-};
-
-/*
- * Os exames não guardam o curso, apenas a disciplina e a
- * universidade — por isso o filtro é pela disciplina
- * escolhida dentro da universidade do curso.
- */
-const matchesExamFilter = (exam) => {
-    if (!filterSubjectId.value) {
-        return true;
-    }
-
-    if (
-        Number(exam.subject_id) !== filterSubjectId.value
-    ) {
-        return false;
-    }
-
-    if (
-        filterUniversityId.value &&
-        Number(exam.university_id) !== filterUniversityId.value
-    ) {
-        return false;
-    }
-
-    return true;
 };
 
 const clearExamFilter = () => {
-    filterSubjectId.value = null;
-    filterCourseId.value = null;
-    filterCourse.value = null;
-
-    if (route.query.course || route.query.subject) {
-        router.replace({
-            name: "ClientExams"
-        });
-    }
+    const query = { ...route.query };
+    delete query.course;
+    delete query.subject;
+    router.replace({ name: "ClientExams", query });
 };
 
-/*
-|--------------------------------------------------------------------------
-| Exames filtrados
-|--------------------------------------------------------------------------
-*/
-const publishedExams = computed(() => {
-    return exams.value.filter((exam) => {
-        return !exam.status || exam.status === "published";
-    });
+const panels = computed(() => examPanels(exams.value, {
+    courseId: filterCourseId.value,
+    subjectId: filterSubjectId.value,
+    course: filterCourse.value
+}));
+const pastExams = computed(() => panels.value.past);
+const mockExams = computed(() => [...panels.value.mock].sort((a, b) =>
+    (a.subject?.name || "").localeCompare(b.subject?.name || "", "pt") || mockNumber(a) - mockNumber(b)
+));
+const practiceExams = computed(() => panels.value.practice);
+const view = computed(() => panelFromQuery(route.query.painel));
+const practiceSubject = ref("");
+const practiceYear = ref("");
+const practiceSubjects = computed(() => {
+    const names = new Map();
+    for (const exam of practiceExams.value) {
+        const name = exam.subject?.name;
+        if (name) names.set(discipline(name), name.replace(/\s*[-–—]?\s*(?:\bI{1,3}|\bIV|\bV|0?[1-5])$/i, "").trim());
+    }
+    return [...names].sort((a, b) => a[1].localeCompare(b[1], "pt"));
 });
-
-/*
- * Simulados e exames de anos anteriores vivem em painéis
- * separados: aqui ficam só os exames de admissão.
- */
-const pastExams = computed(() =>
-    publishedExams.value.filter(
-        (exam) =>
-            exam.exam_type !== "mock" &&
-            matchesExamFilter(exam)
-    )
-);
-
-const mockExams = computed(() =>
-    publishedExams.value
-        .filter((exam) =>
-            exam.exam_type === "mock" &&
-            matchesExamFilter(exam)
-        )
-        .sort((a, b) => {
-            const subjectA = a.subject?.name || "";
-            const subjectB = b.subject?.name || "";
-
-            if (subjectA !== subjectB) return subjectA.localeCompare(subjectB, "pt");
-
-            return mockNumber(a) - mockNumber(b);
-        })
-);
-
-/*
-|--------------------------------------------------------------------------
-| Painel dos simulados
-|--------------------------------------------------------------------------
-*/
-const view = ref(
-    route.query.painel === "simulados" ? "mock" : "past"
-);
+const practiceGroup = computed(() => practiceExams.value.filter(exam =>
+    !practiceSubject.value || discipline(exam.subject?.name) === practiceSubject.value
+));
+const practiceYears = computed(() => [...new Set(practiceGroup.value.map(exam => Number(exam.year)))]);
+const filteredPractice = computed(() => practiceGroup.value.filter(exam =>
+    !practiceYear.value || Number(exam.year) === Number(practiceYear.value)
+));
+watch(practiceSubject, () => { practiceYear.value = ""; });
 
 const mockSubject = ref("");
 
@@ -499,11 +461,14 @@ const mockNumber = (exam) => {
 const mockLabel = (exam) => {
     const number = mockNumber(exam);
 
-    return number ? `Simulado ${String(number).padStart(2, "0")}` : "Simulado";
+    return number && !/\d{4}\s*$/.test(exam?.title || "") ? `Simulado ${String(number).padStart(2, "0")}` : "Simulado";
 };
 
 const chooseView = (value) => {
-    view.value = value;
+    const query = { ...route.query };
+    if (value === "past") delete query.painel;
+    else query.painel = value === "practice" ? "treino" : "simulados";
+    router.replace({ name: "ClientExams", query });
 };
 
 /*
@@ -604,8 +569,11 @@ onMounted(async () => {
  * isso o filtro acompanha os parâmetros da rota.
  */
 watch(
-    () => [route.query.course, route.query.subject],
+    [() => route.query.course, () => route.query.subject],
     async ([course, subject]) => {
+        mockSubject.value = "";
+        practiceSubject.value = "";
+        practiceYear.value = "";
         filterCourseId.value =
             Number(course) || null;
 
@@ -648,8 +616,8 @@ watch(
             </div>
         </section>
 
-        <!-- PAINÉIS: EXAMES ANTERIORES / SIMULADOS -->
-        <div class="panel-switch" role="tablist" aria-label="Exames anteriores ou simulados">
+        <!-- EXAMES ANTERIORES / SIMULADOS / TREINO -->
+        <div class="panel-switch" role="tablist" aria-label="Exames anteriores, simulados e treino">
             <button
                 type="button"
                 role="tab"
@@ -675,6 +643,19 @@ watch(
                 Simulados
                 <span class="tab-count">{{ mockExams.length }}</span>
             </button>
+
+            <button
+                type="button"
+                role="tab"
+                class="panel-tab"
+                :class="{ active: view === 'practice' }"
+                :aria-selected="view === 'practice'"
+                @click="chooseView('practice')"
+            >
+                <i class="bi bi-bullseye me-1" aria-hidden="true"></i>
+                Treino
+                <span class="tab-count">{{ practiceExams.length }}</span>
+            </button>
         </div>
 
         <!-- FILTRO ACTIVO (DISCIPLINA DO CURSO) -->
@@ -686,10 +667,11 @@ watch(
                 <i class="bi bi-funnel-fill"></i>
 
                 <span>
-                    A mostrar apenas
-                    <strong>{{ filterSubjectName }}</strong>
-
-                    <template v-if="filterCourseName">
+                    <strong v-if="filterSubjectName">
+                        {{ view === 'practice' ? 'Treino por disciplina' : 'Disciplina' }} · {{ view === 'practice' ? (practiceSubjects[0]?.[1] || filterSubjectName) : filterSubjectName }}
+                    </strong>
+                    <strong v-else>{{ filterCourseName || "Curso seleccionado" }}</strong>
+                    <template v-if="filterCourseName && filterSubjectName">
                         · {{ filterCourseName }}
                     </template>
 
@@ -743,132 +725,12 @@ watch(
             ></button>
         </div>
 
-        <!-- HISTÓRICO DE TENTATIVAS -->
-        <section class="mt-4">
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h5 class="fw-bold mb-0">
-                    <i class="bi bi-clock-history me-2"></i>
-                    As minhas tentativas
-                </h5>
-
-                <span class="badge text-bg-light border">
-                    {{ attempts.length }} tentativa(s)
-                </span>
-            </div>
-
-            <div
-                v-if="loadingAttempts"
-                class="text-center py-4"
-            >
-                <div class="spinner-border text-primary"></div>
-            </div>
-
-            <div
-                v-else-if="attempts.length === 0"
-                class="text-muted py-3"
-            >
-                Ainda não realizou nenhum exame.
-            </div>
-
-            <div v-else class="card border-0 shadow-sm">
-                <ul class="list-group list-group-flush">
-                    <li
-                        v-for="attempt in attempts"
-                        :key="attempt.id"
-                        class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2 py-2"
-                    >
-                        <div>
-                            <div class="fw-semibold">
-                                {{ attempt.exam?.title || "Exame" }}
-                                <span class="text-muted fw-normal">
-                                    ({{ attempt.exam?.year }})
-                                </span>
-                            </div>
-
-                            <div class="text-muted small">
-                                <i class="bi bi-calendar-event me-1"></i>
-                                {{ formatDateTime(attempt.started_at) }}
-
-                                <template v-if="attempt.status !== 'in_progress'">
-                                    · {{ attempt.correct_answers }}/{{ attempt.total_questions }} corretas
-                                    · {{ Number(attempt.percentage || 0) }}%
-                                </template>
-                            </div>
-
-                            <div
-                                v-if="attempt.status === 'in_progress'"
-                                class="text-warning-emphasis small mt-1"
-                            >
-                                <i class="bi bi-info-circle me-1"></i>
-                                Tentativa em curso. Cancele-a se quiser desistir;
-                                as respostas dadas serão descartadas.
-                            </div>
-                        </div>
-
-                        <div class="d-flex align-items-center gap-2">
-                            <span
-                                class="badge"
-                                :class="attemptStatusClass(attempt.status)"
-                            >
-                                {{ attemptStatusLabel(attempt.status) }}
-                            </span>
-
-                            <button
-                                type="button"
-                                class="btn btn-sm btn-outline-primary"
-                                @click="openAttempt(attempt)"
-                            >
-                                <template v-if="attempt.status === 'in_progress'">
-                                    <i class="bi bi-play-circle me-1"></i>
-                                    Continuar
-                                </template>
-
-                                <template v-else>
-                                    <i class="bi bi-clipboard-check me-1"></i>
-                                    Ver resultado
-                                </template>
-                            </button>
-
-                            <button
-                                type="button"
-                                class="btn btn-sm btn-outline-danger"
-                                :disabled="cancellingAttemptId === attempt.id"
-                                @click="cancelAttempt(attempt)"
-                            >
-                                <span
-                                    v-if="cancellingAttemptId === attempt.id"
-                                    class="spinner-border spinner-border-sm me-1"
-                                ></span>
-
-                                <i
-                                    v-else
-                                    class="bi bi-x-circle me-1"
-                                ></i>
-
-                                {{
-                                    cancellingAttemptId === attempt.id
-                                        ? "A cancelar..."
-                                        : "Cancelar"
-                                }}
-                            </button>
-
-                            <button
-                                v-if="attempt.status !== 'in_progress' && attempt.exam"
-                                type="button"
-                                class="btn btn-sm btn-outline-secondary"
-                                :disabled="startingExam"
-                                @click="repeatAttempt(attempt)"
-                            >
-                                <i class="bi bi-arrow-repeat me-1"></i>
-                                Repetir
-                            </button>
-                        </div>
-                    </li>
-                </ul>
-            </div>
-        </section>
-
-        <template v-if="view === 'past'">
+        <div v-if="courseError" class="alert alert-warning mt-3" role="alert">
+            {{ courseError }}
+            <button class="btn btn-link" type="button" @click="loadFilterCourse">Tentar novamente</button>
+        </div>
+        <p v-else-if="loadingCourse" class="loading-state" role="status">A confirmar o curso…</p>
+        <template v-else-if="view === 'past'">
 
         <!-- LOADING EXAMES -->
         <div
@@ -1098,17 +960,16 @@ watch(
         <!-- ============================================== -->
         <!-- PAINEL DOS SIMULADOS                           -->
         <!-- ============================================== -->
-        <template v-else>
+        <template v-else-if="view === 'mock'">
 
             <section class="mock-intro">
                 <div>
                     <span class="eyebrow">SIMULADOS</span>
 
-                    <h2>Provas montadas a partir de exames de anos anteriores</h2>
+                    <h2>Simulados por disciplina</h2>
 
                     <p>
-                        Cada simulado junta 40 questões de anos diferentes da UEM,
-                        no mesmo formato do exame de admissão: 90 minutos e correcção no fim.
+                        Escolha um simulado e consulte a correcção depois de responder.
                     </p>
                 </div>
 
@@ -1208,7 +1069,7 @@ watch(
 
                                 <span>
                                     <i class="bi bi-shuffle"></i>
-                                    Vários anos
+                                    Simulado
                                 </span>
                             </div>
 
@@ -1233,6 +1094,192 @@ watch(
             </section>
 
         </template>
+
+        <section v-else class="practice-panel" aria-label="Treino por disciplina">
+            <div class="practice-head">
+                <div>
+                    <span class="eyebrow">Treino</span>
+                    <h2>Pratique com provas desde 2000</h2>
+                    <p>Escolha uma prova da disciplina. Pode praticar com diferentes variantes e filtrar por ano.</p>
+                </div>
+                <div class="practice-filters">
+                    <label v-if="practiceSubjects.length > 1">
+                        Disciplina
+                        <select v-model="practiceSubject" class="form-select form-select-sm">
+                            <option value="">Todas</option>
+                            <option v-for="[key, name] in practiceSubjects" :key="key" :value="key">{{ name }}</option>
+                        </select>
+                    </label>
+                    <label>
+                        Ano
+                        <select v-model="practiceYear" class="form-select form-select-sm" :disabled="!practiceYears.length">
+                            <option value="">Todos os anos</option>
+                            <option v-for="year in practiceYears" :key="year" :value="year">{{ year }}</option>
+                        </select>
+                    </label>
+                </div>
+            </div>
+            <p v-if="loadingExams" class="loading-state" role="status">A carregar o treino…</p>
+            <div v-else-if="!filteredPractice.length" class="empty-state">
+                <h3>Ainda não há provas de treino para esta selecção.</h3>
+                <button v-if="practiceYear || practiceSubject" type="button" class="btn btn-link"
+                    @click="practiceSubject = ''; practiceYear = ''">Limpar filtros</button>
+            </div>
+            <template v-else>
+                <p class="practice-total" role="status">{{ filteredPractice.length }} {{ filteredPractice.length === 1 ? 'prova disponível' : 'provas disponíveis' }}</p>
+                <div class="practice-grid">
+                    <article v-for="exam in filteredPractice" :key="exam.id" class="mock-card">
+                        <div class="mock-card-top">
+                            <span class="mock-subject">{{ exam.subject?.name }}</span>
+                            <span class="mock-badge">{{ exam.year }}</span>
+                        </div>
+                        <h3>{{ exam.title }}</h3>
+                        <p v-if="exam.exam_type === 'practice' && exam.description" class="practice-note">{{ exam.description }}</p>
+                        <div class="mock-meta">
+                            <span><i class="bi bi-list-ol"></i> {{ exam.total_questions }} questões</span>
+                            <span><i class="bi bi-clock"></i> {{ formatDuration(exam.duration_minutes) }}</span>
+                            <span>{{ exam.university?.short_name || exam.university?.name }}</span>
+                        </div>
+                        <div class="practice-actions">
+                            <button v-if="exam.document_url" class="btn-doc" type="button"
+                                :disabled="!!loadingDocId" @click="openDocument(exam)">
+                                <i class="bi bi-file-earmark-pdf me-2"></i>
+                                {{ loadingDocId === exam.id ? 'A abrir…' : 'Ver documento' }}
+                            </button>
+                            <button class="btn-start" type="button" :disabled="startingExam" @click="startExam(exam)">
+                                <i class="bi bi-play-circle me-2"></i>
+                                {{ startingExam ? 'A iniciar…' : 'Iniciar treino' }}
+                            </button>
+                        </div>
+                    </article>
+                </div>
+            </template>
+        </section>
+
+        <!-- HISTÓRICO DE TENTATIVAS -->
+        <section class="mt-4">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h5 class="fw-bold mb-0">
+                    <i class="bi bi-clock-history me-2"></i>
+                    As minhas tentativas
+                </h5>
+
+                <span class="badge text-bg-light border">
+                    {{ attempts.length }} tentativa(s)
+                </span>
+            </div>
+
+            <div
+                v-if="loadingAttempts"
+                class="text-center py-4"
+            >
+                <div class="spinner-border text-primary"></div>
+            </div>
+
+            <div
+                v-else-if="attempts.length === 0"
+                class="text-muted py-3"
+            >
+                Ainda não realizou nenhum exame.
+            </div>
+
+            <div v-else class="card border-0 shadow-sm">
+                <ul class="list-group list-group-flush">
+                    <li
+                        v-for="attempt in attempts"
+                        :key="attempt.id"
+                        class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2 py-2"
+                    >
+                        <div>
+                            <div class="fw-semibold">
+                                {{ attempt.exam?.title || "Exame" }}
+                                <span class="text-muted fw-normal">
+                                    ({{ attempt.exam?.year }})
+                                </span>
+                            </div>
+
+                            <div class="text-muted small">
+                                <i class="bi bi-calendar-event me-1"></i>
+                                {{ formatDateTime(attempt.started_at) }}
+
+                                <template v-if="attempt.status !== 'in_progress'">
+                                    · {{ attempt.correct_answers }}/{{ attempt.total_questions }} corretas
+                                    · {{ Number(attempt.percentage || 0) }}%
+                                </template>
+                            </div>
+
+                            <div
+                                v-if="attempt.status === 'in_progress'"
+                                class="text-warning-emphasis small mt-1"
+                            >
+                                <i class="bi bi-info-circle me-1"></i>
+                                Tentativa em curso. Cancele-a se quiser desistir;
+                                as respostas dadas serão descartadas.
+                            </div>
+                        </div>
+
+                        <div class="d-flex align-items-center gap-2">
+                            <span
+                                class="badge"
+                                :class="attemptStatusClass(attempt.status)"
+                            >
+                                {{ attemptStatusLabel(attempt.status) }}
+                            </span>
+
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-outline-primary"
+                                @click="openAttempt(attempt)"
+                            >
+                                <template v-if="attempt.status === 'in_progress'">
+                                    <i class="bi bi-play-circle me-1"></i>
+                                    Continuar
+                                </template>
+
+                                <template v-else>
+                                    <i class="bi bi-clipboard-check me-1"></i>
+                                    Ver resultado
+                                </template>
+                            </button>
+
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-outline-danger"
+                                :disabled="cancellingAttemptId === attempt.id"
+                                @click="cancelAttempt(attempt)"
+                            >
+                                <span
+                                    v-if="cancellingAttemptId === attempt.id"
+                                    class="spinner-border spinner-border-sm me-1"
+                                ></span>
+
+                                <i
+                                    v-else
+                                    class="bi bi-x-circle me-1"
+                                ></i>
+
+                                {{
+                                    cancellingAttemptId === attempt.id
+                                        ? "A cancelar..."
+                                        : "Cancelar"
+                                }}
+                            </button>
+
+                            <button
+                                v-if="attempt.status !== 'in_progress' && attempt.exam"
+                                type="button"
+                                class="btn btn-sm btn-outline-secondary"
+                                :disabled="startingExam"
+                                @click="repeatAttempt(attempt)"
+                            >
+                                <i class="bi bi-arrow-repeat me-1"></i>
+                                Repetir
+                            </button>
+                        </div>
+                    </li>
+                </ul>
+            </div>
+        </section>
 
         <!-- ============================================== -->
         <!-- VISUALIZADOR DO DOCUMENTO DO EXAME             -->
@@ -1535,11 +1582,13 @@ watch(
 /* EXAM CARD */
 
 /* ===================================================== */
-/* PAINÉIS: EXAMES ANTERIORES / SIMULADOS                */
+/* EXAMES ANTERIORES / SIMULADOS / TREINO                */
 /* ===================================================== */
 
 .panel-switch {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     gap: 4px;
     margin-top: 18px;
     padding: 4px;
@@ -2069,6 +2118,41 @@ watch(
         align-items: flex-start;
         flex-direction: column;
     }
+}
+
+.panel-tab:focus-visible {
+    outline: 3px solid #1687a9;
+    outline-offset: 2px;
+}
+.practice-panel { margin-top: 18px; }
+.practice-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 22px;
+    border: 1px solid #d2e7e5;
+    border-radius: 16px;
+    background: linear-gradient(125deg, #ebf9f5, #fff);
+    color: #17475f;
+}
+.practice-head .eyebrow { color: #087766; text-transform: uppercase; }
+.practice-head h2 { font-size: 21px; font-weight: 800; margin: 0 0 6px; }
+.practice-head p, .practice-total { font-size: 14px; color: #496579; margin: 0; }
+.practice-filters { display: flex; gap: 12px; flex-wrap: wrap; }
+.practice-filters label { font-size: 13px; font-weight: 700; flex: 1 1 auto; }
+.practice-filters select { min-height: 40px; margin-top: 5px; color: #17475f; }
+.practice-note { color: #496579; font-size: 14px; line-height: 1.45; margin: 0 0 8px; }
+.practice-total { margin: 18px 0 10px; font-weight: 700; }
+.practice-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill,minmax(min(100%,270px),1fr)); }
+.practice-actions { display: grid; gap: 9px; margin-top: auto; }
+@media (max-width: 640px) {
+    .panel-switch { display: grid; grid-template-columns: 1.35fr 1fr 1fr; }
+    .panel-tab { padding: 8px 2px; flex-wrap: wrap; justify-content: center; font-size: 12px; min-height: 46px; line-height: 1.3; }
+    .panel-tab .bi { display: none; }
+    .practice-head { padding: 16px; }
+    .practice-filters { width: 100%; }
 }
 </style>
 
