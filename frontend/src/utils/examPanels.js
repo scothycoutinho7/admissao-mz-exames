@@ -7,6 +7,22 @@ export function discipline(name) {
     return clean(name).replace(/(?:\s+(?:parte |variante |nivel )?(?:i{1,3}|iv|v)|\s*0?[1-5])$/, "").trim();
 }
 
+// O ano pertence à prova. Os algarismos de "Física 1" indicam uma variante.
+// Alguns catálogos só têm uma disciplina com variante, mesmo para uma
+// prova antiga. O importador assinala essa excepção com um título inequívoco.
+function historical(exam, title, currentYear) {
+    const year = Number(exam.year);
+    if (!Number.isInteger(year) || year < 2000 || year >= currentYear) return false;
+    const subject = clean(exam.subject?.name);
+    const family = discipline(subject);
+    if (!family || !exam.document_url || !(Number(exam.total_questions) > 0)) return false;
+    if (exam.exam_type === "practice" && title === 'treino uem ' + family + ' ' + year) return true;
+    if (subject !== family) return false;
+    const words = title.replace(/\b(?:19|20)\d\d\b/g, " ").trim();
+    const variant = new RegExp("(?:^| )" + family + " *(?:(?:variante|parte|nivel) )?(?:i{1,3}|iv|v|0?[1-5])(?: |$)");
+    return !variant.test(words) && !/\b(?:variante|parte|nivel) (?:i{1,3}|iv|v|0?[1-5])\b/.test(words);
+}
+
 export function panelFromQuery(value) {
     if (value === "treino") return "practice";
     if (value === "simulados") return "mock";
@@ -48,9 +64,7 @@ export function examPanels(exams, { courseId, course, subjectId, currentYear = n
         if (!admission && exam.exam_type !== "practice") continue;
         if (exact && admission) result.past.push(exam);
 
-        const year = Number(exam.year);
-        if (!Number.isInteger(year) || year < 2000 || year > currentYear || !(Number(exam.total_questions) > 0)) continue;
-        if (!exam.document_url) continue;
+        if (!historical(exam, title, currentYear)) continue;
         if (!exact && !allowedNames.has(discipline(exam.subject?.name))) continue;
         result.practice.push(exam);
     }

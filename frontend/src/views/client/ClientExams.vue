@@ -1099,8 +1099,8 @@ watch(
             <div class="practice-head">
                 <div>
                     <span class="eyebrow">Treino</span>
-                    <h2>Pratique com provas desde 2000</h2>
-                    <p>Escolha uma prova da disciplina. Pode praticar com diferentes variantes e filtrar por ano.</p>
+                    <h2>Provas antigas desde 2000</h2>
+                    <p>Aqui encontra provas antigas sem variante. Escolha o ano para começar.</p>
                 </div>
                 <div class="practice-filters">
                     <label v-if="practiceSubjects.length > 1">
@@ -1130,7 +1130,7 @@ watch(
                 <div class="practice-grid">
                     <article v-for="exam in filteredPractice" :key="exam.id" class="mock-card">
                         <div class="mock-card-top">
-                            <span class="mock-subject">{{ exam.subject?.name }}</span>
+                            <span class="mock-subject">{{ practiceSubjects.find(([key]) => key === discipline(exam.subject?.name))?.[1] || exam.subject?.name }}</span>
                             <span class="mock-badge">{{ exam.year }}</span>
                         </div>
                         <h3>{{ exam.title }}</h3>
